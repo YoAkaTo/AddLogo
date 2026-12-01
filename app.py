@@ -38,6 +38,7 @@ from ui_widgets import (
     PositionGrid,
     PreviewCanvas,
     RoundedEntry,
+    ScrollablePanel,
     SegmentedControl,
     Toast,
     ToggleRow,
@@ -47,9 +48,12 @@ from watermark_engine import (
     FONT_OPTIONS,
     POSITION_LABELS,
     SUPPORTED_SAVE_EXTENSIONS,
+    ImageWatermarkSettings,
     WatermarkSettings,
     file_size_label,
     load_local_image,
+    load_png_watermark,
+    render_image_watermark,
     render_watermark,
     save_image,
     suggested_output_path,
@@ -166,6 +170,10 @@ class AddLogoApp:
     def __init__(self, root: tk.Tk, initial_image: str | None = None) -> None:
         self.root = root
         self.settings = WatermarkSettings()
+        self.image_settings = ImageWatermarkSettings()
+        self.watermark_mode = "text"
+        self.watermark_image: Image.Image | None = None
+        self.watermark_path: Path | None = None
         self.source_image: Image.Image | None = None
         self.source_path: Path | None = None
         self.icc_profile: bytes | None = None
@@ -215,7 +223,7 @@ class AddLogoApp:
         x = max(0, (screen_w - width) // 2)
         y = max(0, (screen_h - height) // 2)
         self.root.geometry(f"{width}x{height}+{x}+{y}")
-        self.root.minsize(px(1110), px(776))
+        self.root.minsize(px(1040), px(700))
         self.root.protocol("WM_DELETE_WINDOW", self.root.destroy)
 
     def _build_header(self) -> None:
@@ -333,25 +341,57 @@ class AddLogoApp:
             pady=0,
         ).pack(pady=(px(8), 0))
 
-        content = tk.Frame(parent, bg=PAPER)
-        content.pack(side="top", fill="both", expand=True, padx=px(24), pady=(px(16), px(6)))
+        self.controls_scroll = ScrollablePanel(parent, bg=PAPER)
+        self.controls_scroll.pack(
+            side="top",
+            fill="both",
+            expand=True,
+            padx=(px(24), px(18)),
+            pady=(px(16), px(6)),
+        )
+        content = self.controls_scroll.content
 
         # 01 — import
         heading = make_section_heading(content, "01", "选择图片")
         heading.pack(fill="x")
         self.file_card = FileCard(content, command=self.open_with_dialog, bg=PAPER)
-        self.file_card.pack(fill="x", pady=(px(9), px(14)))
+        self.file_card.pack(fill="x", pady=(px(9), px(12)))
 
-        # 02 — text
-        heading = make_section_heading(content, "02", "水印文字")
+        # 02 — watermark source
+        heading = make_section_heading(content, "02", "水印内容")
         heading.pack(fill="x")
-        self.text_entry = RoundedEntry(content, textvariable=self.text_var, height=44, bg=PAPER)
-        self.text_entry.pack(fill="x", pady=(px(9), px(14)))
+        self.kind_switch = SegmentedControl(
+            content,
+            options=("文字", "PNG 图片"),
+            value=0,
+            command=self._on_watermark_kind_changed,
+            bg=PAPER,
+        )
+        self.kind_switch.pack(anchor="w", pady=(px(9), px(8)))
 
-        # 03 — type & appearance
+        self.material_host = tk.Frame(content, bg=PAPER)
+        self.material_host.pack(fill="x", pady=(0, px(12)))
+        self.text_material = RoundedEntry(self.material_host, textvariable=self.text_var, height=44, bg=PAPER)
+        self.text_material.pack(fill="x")
+        self.image_material = FileCard(
+            self.material_host,
+            command=self.open_watermark_dialog,
+            bg=PAPER,
+            empty_title="选择 PNG 水印",
+            empty_subtitle="带 Alpha 透明通道的 PNG",
+            browse_label="选择",
+            checker_thumbnail=True,
+        )
+
+        # 03 — appearance, swapped with the selected watermark source
         heading = make_section_heading(content, "03", "样式")
         heading.pack(fill="x")
-        style_row = tk.Frame(content, bg=PAPER)
+        self.style_host = tk.Frame(content, bg=PAPER)
+        self.style_host.pack(fill="x")
+
+        self.text_style_frame = tk.Frame(self.style_host, bg=PAPER)
+        self.text_style_frame.pack(fill="x")
+        style_row = tk.Frame(self.text_style_frame, bg=PAPER)
         style_row.pack(fill="x", pady=(px(9), px(7)))
         style_row.grid_columnconfigure(1, weight=1)
         tk.Label(
@@ -383,7 +423,7 @@ class AddLogoApp:
         self.color_button.grid(row=0, column=2, sticky="e", padx=(px(9), 0))
 
         self.size_slider = LabeledSlider(
-            content,
+            self.text_style_frame,
             label="字号",
             minimum=1.0,
             maximum=15.0,
@@ -395,7 +435,7 @@ class AddLogoApp:
         )
         self.size_slider.pack(fill="x", pady=(0, px(4)))
         self.opacity_slider = LabeledSlider(
-            content,
+            self.text_style_frame,
             label="不透明度",
             minimum=10,
             maximum=100,
@@ -407,7 +447,7 @@ class AddLogoApp:
         )
         self.opacity_slider.pack(fill="x", pady=(0, px(4)))
         self.rotation_slider = LabeledSlider(
-            content,
+            self.text_style_frame,
             label="旋转角度",
             minimum=-90,
             maximum=90,
@@ -417,7 +457,55 @@ class AddLogoApp:
             command=self._on_rotation_changed,
             bg=PAPER,
         )
-        self.rotation_slider.pack(fill="x", pady=(0, px(14)))
+        self.rotation_slider.pack(fill="x", pady=(0, px(10)))
+
+        self.image_style_frame = tk.Frame(self.style_host, bg=PAPER)
+        self.image_size_slider = LabeledSlider(
+            self.image_style_frame,
+            label="图片尺寸",
+            minimum=5,
+            maximum=60,
+            value=self.image_settings.size_percent,
+            step=1,
+            formatter=lambda value: f"{int(value)}%",
+            command=self._on_image_size_changed,
+            bg=PAPER,
+        )
+        self.image_size_slider.pack(fill="x", pady=(px(8), px(4)))
+        self.image_opacity_slider = LabeledSlider(
+            self.image_style_frame,
+            label="不透明度",
+            minimum=10,
+            maximum=100,
+            value=self.image_settings.opacity,
+            step=1,
+            formatter=lambda value: f"{int(value)}%",
+            command=self._on_image_opacity_changed,
+            bg=PAPER,
+        )
+        self.image_opacity_slider.pack(fill="x", pady=(0, px(4)))
+        self.image_rotation_slider = LabeledSlider(
+            self.image_style_frame,
+            label="旋转角度",
+            minimum=-90,
+            maximum=90,
+            value=self.image_settings.rotation,
+            step=1,
+            formatter=lambda value: f"{int(value)}°",
+            command=self._on_image_rotation_changed,
+            bg=PAPER,
+        )
+        self.image_rotation_slider.pack(fill="x", pady=(0, px(4)))
+        tk.Label(
+            self.image_style_frame,
+            text="原图透明区域会自动保留，并按 Alpha 比例混合",
+            bg=PAPER,
+            fg=MUTED,
+            font=ui_font(8.4),
+            anchor="w",
+            padx=0,
+            pady=0,
+        ).pack(fill="x", pady=(px(2), px(10)))
 
         # 04 — placement
         heading = make_section_heading(content, "04", "位置")
@@ -508,6 +596,7 @@ class AddLogoApp:
             stage_container,
             empty_art_path=resource_path("assets/empty_state.png"),
             on_open=self.open_with_dialog,
+            renderer=self._render_composite,
         )
         self.preview.place(x=0, y=0, relwidth=1, relheight=1)
         self.toast = Toast(stage_container, bg=STAGE)
@@ -548,9 +637,19 @@ class AddLogoApp:
     # ------------------------------------------------------------------
     # Settings
     # ------------------------------------------------------------------
+    def _render_composite(self, image: Image.Image) -> Image.Image:
+        if self.watermark_mode == "image":
+            if self.watermark_image is None:
+                return image.convert("RGBA")
+            return render_image_watermark(image, self.watermark_image, self.image_settings)
+        return render_watermark(image, self.settings)
+
     def _push_settings(self) -> None:
-        self.preview.set_settings(self.settings)
+        self.preview.refresh_watermark()
         self._sync_save_state()
+        self._mark_unsaved()
+
+    def _mark_unsaved(self) -> None:
         if self.last_saved is not None and hasattr(self, "footer_status"):
             self.footer_status.configure(text="●  有修改未保存", fg=MUTED, cursor="arrow")
             self.footer_status.unbind("<Button-1>")
@@ -575,16 +674,59 @@ class AddLogoApp:
         self.settings = replace(self.settings, rotation=int(value))
         self._push_settings()
 
+    def _on_image_size_changed(self, value: float) -> None:
+        self.image_settings = replace(self.image_settings, size_percent=float(value))
+        self._push_settings()
+
+    def _on_image_opacity_changed(self, value: float) -> None:
+        self.image_settings = replace(self.image_settings, opacity=int(value))
+        self._push_settings()
+
+    def _on_image_rotation_changed(self, value: float) -> None:
+        self.image_settings = replace(self.image_settings, rotation=int(value))
+        self._push_settings()
+
     def _on_position_changed(self, value: str) -> None:
         self.settings = replace(self.settings, position=value)
-        self.position_caption.configure(text=POSITION_LABELS.get(value, value))
+        self.image_settings = replace(self.image_settings, position=value)
+        if self.watermark_mode == "text" and self.settings.tile:
+            caption = "平铺整张图片"
+        else:
+            caption = POSITION_LABELS.get(value, value)
+        self.position_caption.configure(text=caption)
         self._push_settings()
 
     def _on_tile_changed(self, value: bool) -> None:
         self.settings = replace(self.settings, tile=bool(value))
-        self.position_grid.set_disabled(bool(value))
-        self.position_caption.configure(text="平铺整张图片" if value else POSITION_LABELS[self.settings.position])
+        if self.watermark_mode == "text":
+            self.position_grid.set_disabled(bool(value))
+            self.position_caption.configure(text="平铺整张图片" if value else POSITION_LABELS[self.settings.position])
         self._push_settings()
+
+    def _on_watermark_kind_changed(self, index: int) -> None:
+        mode = "image" if index == 1 else "text"
+        self.watermark_mode = mode
+        if mode == "text":
+            self.image_material.pack_forget()
+            self.text_material.pack(fill="x")
+            self.image_style_frame.pack_forget()
+            self.text_style_frame.pack(fill="x")
+            self.tile_row.pack(fill="x")
+            self.position_grid.set_disabled(self.settings.tile)
+            self.position_caption.configure(
+                text="平铺整张图片" if self.settings.tile else POSITION_LABELS[self.settings.position]
+            )
+        else:
+            self.text_material.pack_forget()
+            self.image_material.pack(fill="x")
+            self.text_style_frame.pack_forget()
+            self.image_style_frame.pack(fill="x")
+            self.tile_row.pack_forget()
+            self.position_grid.set_disabled(False)
+            self.position_caption.configure(text=POSITION_LABELS[self.image_settings.position])
+        self.preview.refresh_watermark()
+        self._sync_save_state()
+        self._mark_unsaved()
 
     def choose_color(self) -> None:
         selected = colorchooser.askcolor(
@@ -604,7 +746,11 @@ class AddLogoApp:
     def _sync_save_state(self) -> None:
         if not hasattr(self, "save_button"):
             return
-        ready = self.source_image is not None and bool(self.settings.text.strip()) and not self._loading
+        if self.watermark_mode == "image":
+            has_payload = self.watermark_image is not None
+        else:
+            has_payload = bool(self.settings.text.strip())
+        ready = self.source_image is not None and has_payload and not self._loading
         self.save_button.set_enabled(ready)
 
     # ------------------------------------------------------------------
@@ -625,6 +771,75 @@ class AddLogoApp:
         )
         if selected:
             self.load_image_file(selected)
+
+    def open_watermark_dialog(self) -> None:
+        if self._loading:
+            return
+        if self.watermark_path:
+            initial_dir = str(self.watermark_path.parent)
+        elif self.source_path:
+            initial_dir = str(self.source_path.parent)
+        else:
+            initial_dir = str(Path.home())
+        selected = filedialog.askopenfilename(
+            parent=self.root,
+            title="选择 PNG 透明水印",
+            initialdir=initial_dir,
+            filetypes=(
+                ("PNG 透明水印", "*.png"),
+                ("所有文件", "*.*"),
+            ),
+        )
+        if selected:
+            self.load_watermark_file(selected)
+
+    def load_watermark_file(self, path: str | os.PathLike[str]) -> bool:
+        """Load an RGBA PNG watermark and switch the app to PNG mode."""
+        source = Path(path)
+        self._loading = True
+        self.root.configure(cursor="watch")
+        self.root.update_idletasks()
+        try:
+            watermark = load_png_watermark(source)
+        except Exception as exc:
+            self._loading = False
+            self.root.configure(cursor="")
+            messagebox.showerror(
+                "无法读取 PNG 水印",
+                f"请选择有效的 PNG 水印图片。\n\n{exc}",
+                parent=self.root,
+            )
+            self._sync_save_state()
+            return False
+        finally:
+            self.root.configure(cursor="")
+        self.watermark_image = watermark
+        self.watermark_path = source
+        self._loading = False
+
+        alpha_low, alpha_high = watermark.getchannel("A").getextrema()
+        if alpha_low == 255:
+            transparency = "不透明"
+        elif alpha_low == 0 and alpha_high == 255:
+            transparency = "透明/半透明"
+        elif alpha_low == 0:
+            transparency = "含透明区"
+        else:
+            transparency = "半透明"
+        file_size = source.stat().st_size if source.is_file() else 0
+        self.image_material.set_file(
+            watermark,
+            source.name,
+            f"{watermark.width}×{watermark.height}px · {file_size_label(file_size)} · {transparency}",
+        )
+        if self.watermark_mode != "image":
+            self.kind_switch.set_value(1)
+            self._on_watermark_kind_changed(1)
+        else:
+            self.preview.refresh_watermark()
+            self._sync_save_state()
+            self._mark_unsaved()
+        return True
 
     def load_image_file(self, path: str | os.PathLike[str]) -> bool:
         source = Path(path)
@@ -668,14 +883,17 @@ class AddLogoApp:
     def export_to(self, output_path: str | os.PathLike[str]) -> Path:
         if self.source_image is None:
             raise RuntimeError("请先选择一张图片。")
-        if not self.settings.text.strip():
+        if self.watermark_mode == "image":
+            if self.watermark_image is None:
+                raise RuntimeError("请先选择一张 PNG 水印图片。")
+        elif not self.settings.text.strip():
             raise RuntimeError("请先输入水印文字。")
         target = Path(output_path)
         self.root.configure(cursor="watch")
         self.footer_status.configure(text="正在导出水印图片…", fg=MUTED)
         self.root.update_idletasks()
         try:
-            rendered = render_watermark(self.source_image, self.settings)
+            rendered = self._render_composite(self.source_image)
             saved = save_image(rendered, target, quality=96, icc_profile=self.icc_profile)
         except Exception:
             self.footer_status.configure(text="●  完全本地 · 无需联网", fg=GREEN, cursor="arrow")
@@ -699,9 +917,14 @@ class AddLogoApp:
     def save_with_dialog(self) -> None:
         if self.source_image is None:
             return
-        if not self.settings.text.strip():
+        if self.watermark_mode == "image":
+            if self.watermark_image is None:
+                messagebox.showinfo("还差一步", "请先选择一张 PNG 水印图片。", parent=self.root)
+                self.open_watermark_dialog()
+                return
+        elif not self.settings.text.strip():
             messagebox.showinfo("还差一步", "请先输入水印文字。", parent=self.root)
-            self.text_entry.focus_entry()
+            self.text_material.focus_entry()
             return
         suggested = suggested_output_path(self.source_path or "watermarked.png")
         default_suffix = suggested.suffix.lower()

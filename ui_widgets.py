@@ -80,6 +80,120 @@ def _inside(event_x: int, event_y: int, bounds: tuple[int, int, int, int] | None
     return x1 <= event_x <= x2 and y1 <= event_y <= y2
 
 
+class ScrollablePanel(tk.Frame):
+    """A quiet vertical scroll area with a slim scrollbar and wheel support."""
+
+    def __init__(self, master, *, bg: str = PAPER) -> None:
+        super().__init__(master, bg=bg)
+        self._bg = bg
+        self.canvas = tk.Canvas(
+            self,
+            bg=bg,
+            bd=0,
+            highlightthickness=0,
+            yscrollcommand=self._on_yview,
+        )
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.content = tk.Frame(self.canvas, bg=bg)
+        self._window = self.canvas.create_window((0, 0), window=self.content, anchor="nw")
+        self._scrollbar = tk.Canvas(
+            self,
+            width=px(6),
+            bg=bg,
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+        )
+        self._scrollbar_visible = False
+        self._scrollbar.bind("<Button-1>", self._on_scrollbar)
+        self._scrollbar.bind("<B1-Motion>", self._on_scrollbar)
+        self.content.bind("<Configure>", self._on_content_configure, add="+")
+        self.canvas.bind("<Configure>", self._on_canvas_configure, add="+")
+        self.winfo_toplevel().bind_all("<MouseWheel>", self._on_mousewheel, add="+")
+
+    def _on_content_configure(self, _event=None) -> None:
+        self.content.update_idletasks()
+        height = self.content.winfo_reqheight()
+        width = self.canvas.winfo_width()
+        self.canvas.configure(scrollregion=(0, 0, max(1, width), max(1, height)))
+        self._sync_scrollbar()
+        self._draw_scrollbar()
+
+    def _on_canvas_configure(self, event) -> None:
+        gutter = px(10) if self._scrollbar_visible else 0
+        self.canvas.itemconfigure(self._window, width=max(1, event.width - gutter))
+        self.after_idle(self._on_content_configure)
+
+    def _on_yview(self, first: str, last: str) -> None:
+        self._draw_scrollbar(first, last)
+
+    def _sync_scrollbar(self) -> None:
+        content_height = self.content.winfo_reqheight()
+        view_height = self.canvas.winfo_height()
+        needed = content_height > view_height + 1
+        if needed != self._scrollbar_visible:
+            self._scrollbar_visible = needed
+            if needed:
+                self._scrollbar.place(relx=1.0, rely=0, anchor="ne", relheight=1.0, width=px(6))
+            else:
+                self._scrollbar.place_forget()
+                self.canvas.yview_moveto(0)
+            gutter = px(10) if needed else 0
+            self.canvas.itemconfigure(self._window, width=max(1, self.canvas.winfo_width() - gutter))
+
+    def _draw_scrollbar(self, first: str | None = None, last: str | None = None) -> None:
+        if not self._scrollbar_visible:
+            return
+        self._scrollbar.delete("all")
+        width = max(1, self._scrollbar.winfo_width())
+        height = max(1, self._scrollbar.winfo_height())
+        if first is None or last is None:
+            first_value, last_value = self.canvas.yview()
+        else:
+            first_value, last_value = float(first), float(last)
+        y1 = height * first_value
+        y2 = max(y1 + px(24), height * last_value)
+        rounded_rect(
+            self._scrollbar,
+            px(1),
+            0,
+            width - px(1),
+            height,
+            px(2),
+            fill=PAPER_SOFT,
+            outline="",
+        )
+        rounded_rect(
+            self._scrollbar,
+            px(1),
+            y1,
+            width - px(1),
+            min(height, y2),
+            px(2),
+            fill=LINE_STRONG,
+            outline="",
+        )
+
+    def _on_mousewheel(self, event) -> str | None:
+        x, y = self.winfo_pointerxy()
+        if not (self.winfo_rootx() <= x <= self.winfo_rootx() + self.winfo_width()):
+            return None
+        if not (self.winfo_rooty() <= y <= self.winfo_rooty() + self.winfo_height()):
+            return None
+        if self.content.winfo_reqheight() <= self.canvas.winfo_height() + 1:
+            return None
+        direction = -1 if event.delta > 0 else 1
+        self.canvas.yview_scroll(direction * max(1, abs(event.delta) // 120), "units")
+        return "break"
+
+    def _on_scrollbar(self, event) -> None:
+        height = max(1, self._scrollbar.winfo_height())
+        self.canvas.yview_moveto(max(0.0, min(1.0, event.y / height)))
+
+    def scroll_to_top(self) -> None:
+        self.canvas.yview_moveto(0)
+
+
 def truncate_to_width(text: str, font: tkfont.Font, max_width: int) -> str:
     if font.measure(text) <= max_width:
         return text
@@ -992,6 +1106,10 @@ class FileCard(tk.Canvas):
         *,
         command: Callable[[], None],
         bg: str = PAPER,
+        empty_title: str = "选择本地图片",
+        empty_subtitle: str = "JPG、PNG、WebP、BMP、TIFF",
+        browse_label: str = "浏览",
+        checker_thumbnail: bool = False,
     ) -> None:
         super().__init__(
             master,
@@ -1007,6 +1125,10 @@ class FileCard(tk.Canvas):
         self._focused = False
         self._name = ""
         self._details = ""
+        self._empty_title = empty_title
+        self._empty_subtitle = empty_subtitle
+        self._browse_label = browse_label
+        self._checker_thumbnail = checker_thumbnail
         self._thumbnail: ImageTk.PhotoImage | None = None
         self._name_font = tkfont.Font(family=UI_FONT, size=-px(11.5), weight="bold")
         self.bind("<Configure>", self._draw)
@@ -1055,7 +1177,7 @@ class FileCard(tk.Canvas):
                 px(66),
                 height / 2 - px(10),
                 anchor="w",
-                text="选择本地图片",
+                text=self._empty_title,
                 fill=INK,
                 font=ui_font(11.5, "bold"),
             )
@@ -1063,7 +1185,7 @@ class FileCard(tk.Canvas):
                 px(66),
                 height / 2 + px(12),
                 anchor="w",
-                text="JPG、PNG、WebP、BMP、TIFF",
+                text=self._empty_subtitle,
                 fill=MUTED,
                 font=ui_font(8.5),
             )
@@ -1071,7 +1193,7 @@ class FileCard(tk.Canvas):
                 width - px(14),
                 height / 2,
                 anchor="e",
-                text="浏览",
+                text=self._browse_label,
                 fill=COBALT,
                 font=ui_font(9.5, "bold"),
             )
@@ -1139,7 +1261,26 @@ class FileCard(tk.Canvas):
         self._name = name
         self._details = details
         thumbnail_size = px(48)
-        thumbnail = ImageOps.fit(image.convert("RGB"), (max(1, thumbnail_size), max(1, thumbnail_size)))
+        if self._checker_thumbnail:
+            rgba = image.convert("RGBA")
+            rgba.thumbnail(
+                (max(1, thumbnail_size - px(8)), max(1, thumbnail_size - px(8))),
+                Image.Resampling.LANCZOS,
+            )
+            thumbnail = Image.new("RGB", (max(1, thumbnail_size), max(1, thumbnail_size)), "#F2EEE4")
+            checker = ImageDraw.Draw(thumbnail)
+            square = max(4, px(8))
+            for y in range(0, thumbnail.height, square):
+                for x in range(0, thumbnail.width, square):
+                    if ((x // square) + (y // square)) % 2:
+                        checker.rectangle((x, y, x + square - 1, y + square - 1), fill="#DDD5C4")
+            thumbnail.paste(
+                rgba,
+                ((thumbnail.width - rgba.width) // 2, (thumbnail.height - rgba.height) // 2),
+                mask=rgba.getchannel("A"),
+            )
+        else:
+            thumbnail = ImageOps.fit(image.convert("RGB"), (max(1, thumbnail_size), max(1, thumbnail_size)))
         mask = Image.new("L", (max(1, thumbnail_size), max(1, thumbnail_size)), 0)
         draw = ImageDraw.Draw(mask)
         draw.rounded_rectangle((0, 0, thumbnail_size - 1, thumbnail_size - 1), radius=px(8), fill=255)
@@ -1397,12 +1538,15 @@ class PreviewCanvas(tk.Canvas):
         empty_art_path: str | os.PathLike[str] | None,
         on_open: Callable[[], None],
         on_zoom: Callable[[int], None] | None = None,
+        renderer: Callable[[Image.Image], Image.Image] | None = None,
     ) -> None:
         super().__init__(master, bg=STAGE, bd=0, highlightthickness=0)
         self._on_open = on_open
         self._on_zoom = on_zoom
         self._source: Image.Image | None = None
         self._settings = WatermarkSettings()
+        self._renderer = renderer
+        self._render_revision = 0
         self._mode = "watermarked"
         self._has_transparency = False
         self._photo: ImageTk.PhotoImage | None = None
@@ -1443,6 +1587,19 @@ class PreviewCanvas(tk.Canvas):
 
     def set_settings(self, settings: WatermarkSettings) -> None:
         self._settings = settings
+        self._render_revision += 1
+        self._render_key = None
+        self._schedule_render()
+
+    def set_renderer(self, renderer: Callable[[Image.Image], Image.Image] | None) -> None:
+        self._renderer = renderer
+        self._render_revision += 1
+        self._render_key = None
+        self._schedule_render()
+
+    def refresh_watermark(self) -> None:
+        self._render_revision += 1
+        self._render_key = None
         self._schedule_render()
 
     def set_mode(self, mode: str) -> None:
@@ -1481,6 +1638,8 @@ class PreviewCanvas(tk.Canvas):
             self._base_cache_key = cache_key
         if self._mode == "original":
             display = self._base_cache.copy()
+        elif self._renderer is not None:
+            display = self._renderer(self._base_cache)
         else:
             display = render_watermark(self._base_cache, self._settings)
         if self._has_transparency:
@@ -1511,7 +1670,7 @@ class PreviewCanvas(tk.Canvas):
         fit = min(available_w / self._source.width, available_h / self._source.height, 2.0)
         display_w = max(1, round(self._source.width * fit))
         display_h = max(1, round(self._source.height * fit))
-        key = (id(self._source), display_w, display_h, self._settings, self._mode)
+        key = (id(self._source), display_w, display_h, self._render_revision, self._mode)
         if self._photo is None or self._render_key != key:
             display = self._build_display(display_w, display_h)
             self._photo = ImageTk.PhotoImage(display)
@@ -1616,7 +1775,7 @@ class PreviewCanvas(tk.Canvas):
         self.create_text(
             width / 2,
             heading_y + px(33),
-            text="选择一张本地图片，添加文字水印后保存。",
+            text="选择一张本地图片，添加水印后保存。",
             fill=STAGE_MUTED,
             font=ui_font(10.5),
         )

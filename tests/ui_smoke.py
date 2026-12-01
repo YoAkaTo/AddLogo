@@ -83,8 +83,33 @@ def main() -> None:
         app.text_var.set("恢复文字")
         settle(root, 0.4)
         assert app.save_button._enabled
+
+        # PNG transparent watermark mode.
+        watermark_path = temp_path / "透明水印.png"
+        watermark = Image.new("RGBA", (120, 90), (0, 0, 0, 0))
+        watermark_draw = ImageDraw.Draw(watermark)
+        watermark_draw.rectangle((0, 0, 39, 89), fill=(220, 80, 40, 0))
+        watermark_draw.rectangle((40, 0, 79, 89), fill=(220, 80, 40, 128))
+        watermark_draw.rectangle((80, 0, 119, 89), fill=(220, 80, 40, 255))
+        watermark.save(watermark_path)
+        assert app.load_watermark_file(watermark_path), "PNG 水印应成功载入"
+        assert app.watermark_mode == "image"
+        app.image_size_slider._set_value(28, notify=True)
+        settle(root, 0.8)
+        assert app.preview._photo is not None
+        assert app.save_button._enabled, "PNG 水印模式应允许保存"
+        png_target = temp_path / "png-watermark-result.png"
+        app.export_to(png_target)
+        with Image.open(png_target) as result:
+            result.load()
+            assert result.size == (1200, 800)
+        app.kind_switch.set_value(0)
+        app._on_watermark_kind_changed(0)
+        settle(root, 0.4)
+        assert app.watermark_mode == "text"
+        assert app.save_button._enabled
         root.destroy()
-        print(f"UI SMOKE OK -> {target}")
+        print(f"UI SMOKE OK -> {target} / {png_target}")
 
 
 if __name__ == "__main__":

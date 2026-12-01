@@ -14,8 +14,12 @@ sys.path.insert(0, str(ROOT))
 
 from watermark_engine import (  # noqa: E402
     POSITION_KEYS,
+    ImageWatermarkSettings,
     WatermarkSettings,
     load_local_image,
+    load_png_watermark,
+    overlay_png_watermark,
+    render_image_watermark,
     render_watermark,
     save_image,
     suggested_output_path,
@@ -37,6 +41,123 @@ def drawing() -> Image.Image:
     draw.rectangle((80, 370, 430, 570), fill="#E8DFC8")
     return image
 
+
+class PngWatermarkTests(unittest.TestCase):
+    """Pixel-level checks for alpha-aware PNG overlay composition."""
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.out = Path(self.temp_dir.name)
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def make_alpha_watermark(self, path: Path) -> Image.Image:
+        watermark = Image.new("RGBA", (90, 90), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(watermark)
+        # Three vertical bands: fully transparent, 50% transparent, opaque.
+        draw.rectangle((0, 0, 29, 89), fill=(200, 100, 40, 0))
+        draw.rectangle((30, 0, 59, 89), fill=(200, 100, 40, 128))
+        draw.rectangle((60, 0, 89, 89), fill=(200, 100, 40, 255))
+        watermark.save(path)
+        return watermark
+
+    @staticmethod
+    def expected_blend(destination: tuple[int, int, int], source: tuple[int, int, int], alpha: int) -> tuple[int, int, int]:
+        return tuple(
+            round((source[index] * alpha + destination[index] * (255 - alpha)) / 255)
+            for index in range(3)
+        )
+
+    def test_load_preserves_png_alpha_values(self) -> None:
+        path = self.out / "alpha.png"
+        original = self.make_alpha_watermark(path)
+        loaded = load_png_watermark(path)
+        self.assertEqual(loaded.mode, "RGBA")
+        self.assertEqual(loaded.size, original.size)
+        self.assertEqual(loaded.getpixel((10, 10))[3], 0)
+        self.assertEqual(loaded.getpixel((45, 10))[3], 128)
+        self.assertEqual(loaded.getpixel((80, 10))[3], 255)
+
+    def test_alpha_mixing_rules_and_untouched_pixels(self) -> None:
+        path = self.out / "alpha.png"
+        watermark = self.make_alpha_watermark(path)
+        background = (20, 40, 60)
+        target = Image.new("RGB", (300, 300), background)
+        settings = ImageWatermarkSettings(size_percent=30, opacity=100, rotation=0, position="center")
+        result = render_image_watermark(target, watermark, settings)
+
+        self.assertEqual(result.mode, "RGBA")
+        # Stamp is 90x90 at (105, 105): transparent band keeps target exactly.
+        self.assertEqual(result.getpixel((115, 150))[:3], background)
+        # Half-transparent band: source-over with 128/255 alpha.
+        expected_mid = self.expected_blend(background, (200, 100, 40), 128)
+        for actual, expected in zip(result.getpixel((150, 150))[:3], expected_mid):
+            self.assertLessEqual(abs(actual - expected), 1)
+        # Opaque band shows the watermark color unchanged.
+        self.assertEqual(result.getpixel((180, 150))[:3], (200, 100, 40))
+        self.assertEqual(result.getpixel((180, 150))[3], 255)
+
+        # Every pixel outside the stamp rectangle must remain bit-identical.
+        untouched = [
+            (0, 0, 300, 104),
+            (0, 196, 300, 300),
+            (0, 105, 104, 195),
+            (196, 105, 300, 195),
+        ]
+        for box in untouched:
+            with self.subTest(box=box):
+                before = target.crop(box).convert("RGBA")
+                after = result.crop(box)
+                self.assertIsNone(ImageChops.difference(before, after).getbbox())
+
+        # The same values survive the existing PNG save path.
+        output_path = self.out / "alpha_result.png"
+        save_image(result, output_path)
+        with Image.open(output_path) as saved:
+            saved.load()
+            self.assertEqual(saved.getpixel((115, 150))[:3], background)
+            self.assertEqual(saved.getpixel((180, 150))[:3], (200, 100, 40))
+            for actual, expected in zip(saved.getpixel((150, 150))[:3], expected_mid):
+                self.assertLessEqual(abs(actual - expected), 1)
+
+    def test_fully_transparent_watermark_leaves_image_unchanged(self) -> None:
+        watermark = Image.new("RGBA", (80, 80), (250, 10, 10, 0))
+        target = drawing()
+        result = render_image_watermark(target, watermark, ImageWatermarkSettings(size_percent=20))
+        self.assertIsNone(ImageChops.difference(result.convert("RGB"), target).getbbox())
+
+    def test_render_output_can_be_saved_through_existing_flow(self) -> None:
+        watermark_path = self.out / "alpha.png"
+        watermark = self.make_alpha_watermark(watermark_path)
+        result = render_image_watermark(
+            drawing(),
+            watermark,
+            ImageWatermarkSettings(size_percent=30, position="bottom-right"),
+        )
+        target = self.out / "png_watermark_output.png"
+        save_image(result, target)
+        with Image.open(target) as opened:
+            opened.load()
+            self.assertEqual(opened.size, (960, 640))
+            self.assertEqual(opened.mode, "RGBA")
+
+    def test_convenience_overlay_png_api(self) -> None:
+        path = self.out / "alpha.png"
+        self.make_alpha_watermark(path)
+        result = overlay_png_watermark(
+            drawing(),
+            path,
+            ImageWatermarkSettings(size_percent=30, position="top-left"),
+        )
+        self.assertEqual(result.size, (960, 640))
+        self.assertEqual(result.mode, "RGBA")
+
+    def test_non_png_watermark_is_rejected(self) -> None:
+        path = self.out / "not-a-watermark.jpg"
+        Image.new("RGB", (20, 20), "red").save(path)
+        with self.assertRaises(ValueError):
+            load_png_watermark(path)
 
 
 class WatermarkEngineTests(unittest.TestCase):

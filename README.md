@@ -1,6 +1,6 @@
 # AddLogo
 
-**一款完全在本地运行的 Windows 图片文字水印工具。** 选择图片、输入水印文字、调整样式，然后把处理后的图片保存到电脑。整个过程不需要联网，也不会上传任何图片。
+**一款完全在本地运行的 Windows 图片水印工具。** 支持文字水印和带 Alpha 透明通道的 PNG 水印，选择图片、调整样式，然后把处理后的图片保存到电脑。整个过程不需要联网，也不会上传任何图片。
 
 ![AddLogo 界面](docs/app_screenshot.png)
 
@@ -19,17 +19,27 @@
 ## 使用方法
 
 1. **选择图片**：点击左侧「选择本地图片」，或点击预览区中央的按钮。快捷键 `Ctrl+O`。
-2. **输入水印**：在「水印文字」中输入内容，例如 `© 2026 AddLogo`。
-3. **调整样式**：可以修改字体、字号、颜色、不透明度、旋转角度；点击九宫格设置水印位置，或开启「平铺整图」。
+2. **选择水印类型**：在「水印内容」中切换「文字」或「PNG 图片」。
+3. **调整样式**：
+   - 文字模式：输入内容，修改字体、字号、颜色、不透明度、旋转角度；可点击九宫格定位或开启「平铺整图」。
+   - PNG 模式：选择带透明通道的 PNG 水印，修改图片尺寸、不透明度、旋转角度，再用九宫格定位。
 4. **预览与对比**：点右上角的「水印效果 / 原图」随时对比。预览会按画布大小缩放，导出始终使用原图分辨率。
 5. **保存图片**：点击「保存水印图片」，选择输出位置和格式。快捷键 `Ctrl+S`。
 
 保存时的默认文件名是 `原文件名_watermarked.格式`，不会覆盖原图。
 
+### PNG 透明水印
+
+- 仅接受 PNG 格式的水印图；带 Alpha 透明通道的 PNG 会保留原始透明信息。
+- 完全透明的区域不改变目标图片像素；半透明区域按 Alpha 比例与底图混合；不透明区域显示水印颜色。
+- 水印图会在放置前保持宽高比缩放；尺寸、透明度、旋转和位置都可以在界面中调整。
+- 原有的文字水印流程保持不变，两种模式互不覆盖。
+
 ### 支持格式
 
 - **可打开：** JPG、JPEG、PNG、WebP、BMP、TIFF、GIF（取第一帧）
 - **可保存：** JPG、PNG、WebP、BMP
+- **PNG 水印：** 支持 RGBA / 带透明信息的调色板 PNG，建议使用透明背景 PNG
 
 JPG、WebP 使用高质量导出；PNG 会保留透明区域。处理超大图片时，预览是缩放后的画面，但保存文件仍是原始像素尺寸。
 
@@ -72,6 +82,27 @@ python app.py
 
 `tkinter` 随 Windows 版 Python 一起提供。
 
+如需在代码中直接调用 PNG 透明水印叠加：
+
+```python
+from watermark_engine import (
+    ImageWatermarkSettings,
+    load_local_image,
+    overlay_png_watermark,
+    save_image,
+)
+
+target, icc = load_local_image("照片.jpg")
+result = overlay_png_watermark(
+    target,
+    "透明水印.png",
+    ImageWatermarkSettings(size_percent=24, opacity=100, rotation=0, position="bottom-right"),
+)
+save_image(result, "输出图片.png")
+```
+
+`overlay_png_watermark()` 会读取 PNG 的 RGBA/Alpha 信息，并按像素 Alpha 进行 source-over 混合；也可以分别调用 `load_png_watermark()` 与 `render_image_watermark()`。
+
 ## 重新打包
 
 安装开发依赖后运行：
@@ -99,4 +130,7 @@ python tests\ui_smoke.py
 
 ## 版本
 
-AddLogo 1.0 · 2026
+AddLogo 1.1 · 2026
+
+- 1.1：新增 PNG 透明水印叠加，保留 Alpha 通道并按透明度混合。
+- 1.0：本地文字水印、预览、九宫格定位与图片导出。

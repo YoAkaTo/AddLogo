@@ -16,12 +16,12 @@ VSVersionInfo(
         [
           StringStruct('CompanyName', 'AddLogo'),
           StringStruct('FileDescription', 'AddLogo - Local image watermark tool'),
-          StringStruct('FileVersion', '1.0.0'),
+          StringStruct('FileVersion', '1.1.0'),
           StringStruct('InternalName', 'AddLogo'),
           StringStruct('LegalCopyright', 'Copyright 2026 AddLogo'),
           StringStruct('OriginalFilename', 'AddLogo.exe'),
           StringStruct('ProductName', 'AddLogo'),
-          StringStruct('ProductVersion', '1.0.0')
+          StringStruct('ProductVersion', '1.1.0')
         ]
       )
     ]),

@@ -14,7 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Iterable
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageMath, ImageOps
 
 
 SUPPORTED_OPEN_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".gif")
@@ -79,6 +79,17 @@ class WatermarkSettings:
     margin_percent: float = 5.0
 
 
+@dataclass(frozen=True)
+class ImageWatermarkSettings:
+    """Appearance and placement for an RGBA PNG watermark layer."""
+
+    size_percent: float = 24.0
+    opacity: int = 100
+    rotation: int = 0
+    position: str = "bottom-right"
+    margin_percent: float = 5.0
+
+
 def _font_dir() -> Path:
     return Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
 
@@ -133,6 +144,23 @@ def load_local_image(path: str | os.PathLike[str]) -> tuple[Image.Image, bytes |
         oriented = ImageOps.exif_transpose(source)
         image = normalize_image(oriented)
     return image, icc_profile
+
+
+def load_png_watermark(path: str | os.PathLike[str]) -> Image.Image:
+    """Load a PNG watermark as RGBA and preserve its alpha channel.
+
+    Palette PNGs with transparency are expanded to RGBA as well.  A PNG
+    without an alpha channel is accepted but naturally behaves as fully
+    opaque; callers that require a transparent source can inspect the alpha
+    extrema of the returned image.
+    """
+    with Image.open(path) as source:
+        if (source.format or "").upper() != "PNG":
+            raise ValueError("请选择 PNG 格式的水印图片。")
+        source.load()
+        oriented = ImageOps.exif_transpose(source)
+        image = oriented.convert("RGBA")
+    return image.copy()
 
 
 def _hex_to_rgb(color: str) -> tuple[int, int, int]:
@@ -232,7 +260,9 @@ def _stamp_position(width: int, height: int, stamp: Image.Image, position: str, 
     if position not in POSITION_KEYS:
         position = "bottom-right"
     if position == "center":
-        return (width - stamp.width) // 2, (height - stamp.height) // 2
+        x = (width - stamp.width) // 2
+        y = (height - stamp.height) // 2
+        return max(0, x), max(0, y)
     vertical, horizontal = position.split("-", 1)
     if horizontal == "left":
         x = margin
@@ -309,6 +339,130 @@ def render_watermark(image: Image.Image, settings: WatermarkSettings) -> Image.I
         overlay.alpha_composite(stamp, (x, y))
 
     return Image.alpha_composite(base, overlay)
+
+
+def _premultiply_rgba(image: Image.Image) -> Image.Image:
+    """Premultiply RGB by alpha so resize/rotate do not bleed hidden colors."""
+    rgba = image.convert("RGBA")
+    red, green, blue, alpha = rgba.split()
+
+    def premultiply(channel: Image.Image) -> Image.Image:
+        return ImageMath.lambda_eval(
+            lambda args: args["channel"] * args["alpha"] / 255.0,
+            channel=channel,
+            alpha=alpha,
+        ).convert("L")
+
+    return Image.merge("RGBA", (premultiply(red), premultiply(green), premultiply(blue), alpha))
+
+
+def _unpremultiply_rgba(image: Image.Image) -> Image.Image:
+    red, green, blue, alpha = image.convert("RGBA").split()
+
+    def unpremultiply(channel: Image.Image) -> Image.Image:
+        return ImageMath.lambda_eval(
+            lambda args: args["channel"] * 255.0 / args["alpha"],
+            channel=channel,
+            alpha=alpha,
+        ).convert("L")
+
+    return Image.merge("RGBA", (unpremultiply(red), unpremultiply(green), unpremultiply(blue), alpha))
+
+
+def _transform_rgba(image: Image.Image, size: tuple[int, int] | None, angle: int) -> Image.Image:
+    """Resize and rotate an RGBA image in premultiplied space."""
+    if size == image.size and not angle:
+        return image.copy()
+
+    transformed = _premultiply_rgba(image)
+    if size is not None and size != image.size:
+        transformed = transformed.resize((max(1, size[0]), max(1, size[1])), Image.Resampling.LANCZOS)
+    if angle:
+        transformed = transformed.rotate(
+            float(angle),
+            resample=Image.Resampling.BICUBIC,
+            expand=True,
+        )
+    return _unpremultiply_rgba(transformed)
+
+
+def _prepare_image_stamp(
+    watermark: Image.Image,
+    settings: ImageWatermarkSettings,
+    target_width: int,
+    target_height: int,
+) -> Image.Image:
+    rgba = watermark.convert("RGBA")
+    if rgba.width < 1 or rgba.height < 1:
+        raise ValueError("水印图片尺寸无效。")
+
+    min_side = max(1, min(target_width, target_height))
+    size_percent = max(1.0, min(100.0, float(settings.size_percent)))
+    max_dimension = max(1, round(min_side * size_percent / 100.0))
+    scale = max_dimension / max(rgba.width, rgba.height)
+    target_size = (
+        max(1, round(rgba.width * scale)),
+        max(1, round(rgba.height * scale)),
+    )
+    rotation = max(-180, min(180, int(settings.rotation)))
+    stamp = _transform_rgba(rgba, target_size, rotation)
+
+    opacity = max(0, min(100, int(settings.opacity)))
+    if opacity < 100:
+        stamp.putalpha(stamp.getchannel("A").point(lambda value: int(value * opacity / 100.0)))
+    return stamp
+
+
+def _alpha_composite_clipped(
+    base: Image.Image,
+    stamp: Image.Image,
+    x: int,
+    y: int,
+) -> None:
+    """Composite a stamp at an offset, clipping portions outside the canvas."""
+    source_left = max(0, -x)
+    source_top = max(0, -y)
+    destination_left = max(0, x)
+    destination_top = max(0, y)
+    width = min(stamp.width - source_left, base.width - destination_left)
+    height = min(stamp.height - source_top, base.height - destination_top)
+    if width <= 0 or height <= 0:
+        return
+    region = stamp.crop((source_left, source_top, source_left + width, source_top + height))
+    base.alpha_composite(region, (destination_left, destination_top))
+
+
+def render_image_watermark(
+    image: Image.Image,
+    watermark: Image.Image,
+    settings: ImageWatermarkSettings = ImageWatermarkSettings(),
+) -> Image.Image:
+    """Overlay an RGBA PNG watermark using straight-alpha source-over mixing.
+
+    Alpha=0 keeps the target pixel untouched, alpha=255 shows the watermark
+    color, and intermediate alpha blends in the correct proportion.  The
+    returned image is RGBA, matching the existing text-watermark renderer.
+    """
+    base = normalize_image(image).convert("RGBA")
+    if watermark.width < 1 or watermark.height < 1:
+        return base
+
+    stamp = _prepare_image_stamp(watermark, settings, base.width, base.height)
+    min_side = max(1, min(base.width, base.height))
+    margin = max(4, round(min_side * max(0.0, settings.margin_percent) / 100.0))
+    x, y = _stamp_position(base.width, base.height, stamp, settings.position, margin)
+    _alpha_composite_clipped(base, stamp, x, y)
+    return base
+
+
+def overlay_png_watermark(
+    image: Image.Image,
+    watermark_path: str | os.PathLike[str],
+    settings: ImageWatermarkSettings = ImageWatermarkSettings(),
+) -> Image.Image:
+    """Load a PNG watermark from disk and composite it onto *image*."""
+    watermark = load_png_watermark(watermark_path)
+    return render_image_watermark(image, watermark, settings)
 
 
 def flatten_for_jpeg(image: Image.Image, background: str = "#FFFFFF") -> Image.Image:
