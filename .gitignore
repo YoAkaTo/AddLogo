@@ -1,0 +1,11 @@
+# Generated release artifacts
+/AddLogo.exe
+/_internal/
+/build/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Test artifacts
+/tests/output/

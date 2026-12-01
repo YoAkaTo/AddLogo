@@ -1,0 +1,18 @@
+AddLogo — 本地图片水印工具
+
+【启动】
+双击本文件夹里的 AddLogo.exe。
+如果 Windows 出现 SmartScreen 提示，请点“更多信息” → “仍要运行”。
+AddLogo.exe 需要和 _internal 文件夹放在一起，不要单独移动。
+也可以双击“启动 AddLogo.bat”。
+
+【加水印】
+1. 点击“选择本地图片”（Ctrl+O）。
+2. 输入水印文字，按需要调整字体、字号、颜色、不透明度、旋转和位置。
+3. 右上角可在“水印效果 / 原图”之间切换。
+4. 点击“保存水印图片”（Ctrl+S），选择 JPG、PNG、WebP 或 BMP 保存。
+
+原图不会被覆盖，保存的是新文件。所有处理都在本机完成，无需联网。
+
+支持打开：JPG、PNG、WebP、BMP、TIFF、GIF
+支持保存：JPG、PNG、WebP、BMP
